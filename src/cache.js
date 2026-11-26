@@ -13,7 +13,7 @@ function cacheDir() {
 }
 
 // The shape of an MDN docs page path: `/<locale>/docs/<slug>`.
-const DOC_PATH = /^\/([^/?#]+)\/docs\/([^?#\s"'<>]+)$/
+const DOC_PATH = /^\/([^/?#]+)\/docs\/([^/?#\s"'<>]+(?:\/[^/?#\s"'<>]+)*)$/ // no empty segments
 
 /** True when `path` is an MDN docs page path such as `/en-US/docs/Web/HTML`. */
 function isDocPath(path) {

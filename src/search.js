@@ -134,7 +134,7 @@ function fullText(query, dir) {
     const url = `${MDN}/api/v1/search?q=${encodeURIComponent(query)}`
     const out = app.doShellScript(`/usr/bin/curl -sf --max-time 3 ${sh(url)}`)
     return JSON.parse(out)
-      .documents.map((d) => ({ title: d.title, url: d.mdn_url, summary: d.summary }))
+      .documents.map((d) => ({ title: d?.title, url: d?.mdn_url, summary: d?.summary }))
       .filter(isDoc)
       .map((d) => resultItem(d.title, d.url, String(d.summary || ''), dir))
   } catch (e) {
