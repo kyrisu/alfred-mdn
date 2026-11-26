@@ -31,7 +31,7 @@ const sh = (s) => `'${s.replace(/'/g, `'\\''`)}'` // single-quote for /bin/sh
 
 const workflowDir = fm.currentDirectoryPath.js
 ;(0, eval)(read(`${workflowDir}/src/ranker.js`)) // defines rank()
-;(0, eval)(read(`${workflowDir}/src/cache.js`)) // defines cacheDir(), previewBase()
+;(0, eval)(read(`${workflowDir}/src/cache.js`)) // defines cacheDir(), previewBase(), isDocPath()
 
 // Starts a detached download of the index into `search-index.new`. The next
 // search validates that candidate before it replaces the cache (see
@@ -54,6 +54,9 @@ function startRefresh(dir) {
   app.doShellScript(`/usr/bin/nohup /bin/sh -c ${sh(job)} >/dev/null 2>&1 &`)
 }
 
+// An entry or search result with a title and an MDN docs path.
+const isDoc = (e) => e && typeof e.title === 'string' && isDocPath(e.url)
+
 // Parsed entries when `text` is an MDN search index, else null.
 function parseIndex(text) {
   try {
@@ -61,7 +64,7 @@ function parseIndex(text) {
     const valid =
       Array.isArray(entries) &&
       entries.length > 0 &&
-      entries.every((e) => e && typeof e.title === 'string' && typeof e.url === 'string' && e.url.includes('/docs/'))
+      entries.every(isDoc)
     return valid ? entries : null
   } catch (e) {
     return null
@@ -107,13 +110,14 @@ function resultItem(title, url, subtitle, dir) {
   const abs = MDN + url
   // A page previewed with ctrl+return has a local Quick Look page: offline,
   // and free of any consent banner the live site might show.
-  const local = `${previewBase(dir, abs)}.html`
-  const markdown = `[${title.replace(/([\[\]])/g, '\\$1')}](${abs})`
+  const base = previewBase(dir, abs)
+  const local = base && `${base}.html`
+  const markdown = `[${title.replace(/([\\[\]])/g, '\\$1')}](<${abs}>)`
   return {
     title,
     subtitle,
     arg: abs,
-    quicklookurl: exists(local) ? local : `${abs}#syntax`,
+    quicklookurl: local && exists(local) ? local : `${abs}#syntax`,
     text: { copy: abs, largetype: title },
     mods: {
       alt: { arg: abs, subtitle: 'Copy URL' },
@@ -129,7 +133,10 @@ function fullText(query, dir) {
   try {
     const url = `${MDN}/api/v1/search?q=${encodeURIComponent(query)}`
     const out = app.doShellScript(`/usr/bin/curl -sf --max-time 3 ${sh(url)}`)
-    return JSON.parse(out).documents.map((d) => resultItem(d.title, d.mdn_url, d.summary, dir))
+    return JSON.parse(out)
+      .documents.map((d) => ({ title: d.title, url: d.mdn_url, summary: d.summary }))
+      .filter(isDoc)
+      .map((d) => resultItem(d.title, d.url, String(d.summary || ''), dir))
   } catch (e) {
     return []
   }

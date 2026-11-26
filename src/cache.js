@@ -1,5 +1,6 @@
-// Where the workflow keeps its files. Shared by search.js and preview.js,
-// which load it by indirect eval, so these functions become globals.
+// Where the workflow keeps its files, and the MDN docs path shape they key
+// on. Shared by search.js and preview.js, which load it by indirect eval:
+// its function declarations become globals, its consts stay private.
 // Needs `ObjC.import('Foundation')` first.
 
 /** The workflow's cache folder, created when missing. */
@@ -11,12 +12,24 @@ function cacheDir() {
   return dir
 }
 
+// The shape of an MDN docs page path: `/<locale>/docs/<slug>`.
+const DOC_PATH = /^\/([^/?#]+)\/docs\/([^?#\s"'<>]+)$/
+
+/** True when `path` is an MDN docs page path such as `/en-US/docs/Web/HTML`. */
+function isDocPath(path) {
+  return typeof path === 'string' && DOC_PATH.test(path)
+}
+
 /**
  * Path, without extension, of the cached preview files for an MDN page URL:
  * `<base>.md` is the Text View card and `<base>.html` the Quick Look page.
- * Returns null when the URL is not an MDN docs page.
+ * Each URL segment becomes one encoded folder name, so two pages never share
+ * a file. Returns null when the URL is not an MDN docs page.
  */
 function previewBase(dir, url) {
-  const m = /^https:\/\/developer\.mozilla\.org\/[^/]+\/docs\/(.+)$/.exec(url || '')
-  return m ? `${dir}/previews/${m[1].replace(/[^\w.-]+/g, '_')}` : null
+  const origin = 'https://developer.mozilla.org'
+  const m = (url || '').startsWith(origin) && DOC_PATH.exec(url.slice(origin.length))
+  if (!m) return null
+  const safe = (segment) => encodeURIComponent(segment).replace(/\./g, '%2E') // no "." or ".." folders
+  return `${dir}/previews/${[m[1], ...m[2].split('/')].map(safe).join('/')}`
 }

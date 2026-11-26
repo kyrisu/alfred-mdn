@@ -9,7 +9,7 @@ help:
 
 test:
 	@osascript -l JavaScript test/test_ranker.js
-	@mkdir -p build/cache && cp test/search-index.json build/cache/
+	@rm -rf build/cache && mkdir -p build/cache && cp test/search-index.json build/cache/
 	@alfred_workflow_cache="$(CURDIR)/build/cache" ./src/search.js flat \
 		| grep -q '"items":\[{"title":"Array.prototype.flat()"' && echo "ok   search.js puts Array.prototype.flat() first"
 	@echo '<html>maintenance</html>' > build/cache/search-index.new

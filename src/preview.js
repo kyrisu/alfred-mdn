@@ -62,14 +62,19 @@ function card(doc) {
   return parts.join('\n\n')
 }
 
-const escapeHtml = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+const escapeHtml = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
 
-/** A standalone HTML page with the card's sections, for Quick Look. */
+/**
+ * A standalone HTML page with the card's sections, for Quick Look. The
+ * sections are MDN's own HTML; the Content-Security-Policy blocks any script
+ * or event handler in them, since the page needs none.
+ */
 function quickLookPage(doc, url) {
   const sections = cardSections(doc).map((v) => `<h2>${escapeHtml(v.title)}</h2>\n${v.content}`)
   const body = sections.length ? sections.join('\n') : '<p>This page has no Syntax section.</p>'
   return `<!doctype html>
 <html><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src https:">
 <base href="https://developer.mozilla.org/">
 <title>${escapeHtml(doc.title)}</title>
 <style>
@@ -97,7 +102,8 @@ function run(argv) {
     base.slice(0, base.lastIndexOf('/')), true, $(), null)
 
   const cached = read(`${base}.md`)
-  if (cached !== null) return cached
+  // Both files or neither: a card without its Quick Look page is refetched.
+  if (cached !== null && $.NSFileManager.defaultManager.fileExistsAtPath(`${base}.html`)) return cached
   try {
     const json = app.doShellScript(`/usr/bin/curl -sfL --max-time 8 ${sh(`${url}/index.json`)}`)
     const doc = JSON.parse(json).doc
