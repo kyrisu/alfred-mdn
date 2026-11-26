@@ -1,7 +1,8 @@
 #!/usr/bin/osascript -l JavaScript
 // Prints a markdown syntax card (Syntax, Parameters, Return value) for one
 // MDN page, for Alfred's Text View. Cards are cached per page, so a card
-// opened before shows instantly and offline. Usage:
+// opened before shows instantly and offline. The same sections are also
+// saved as a local HTML page, which search.js uses for Quick Look. Usage:
 //   src/preview.js 'https://developer.mozilla.org/en-US/docs/...'
 ObjC.import('Foundation')
 const app = Application.currentApplication()
@@ -9,16 +10,14 @@ app.includeStandardAdditions = true
 
 const SECTIONS = ['syntax', 'parameters', 'return_value']
 
-const env = (name) => {
-  const v = $.NSProcessInfo.processInfo.environment.objectForKey(name)
-  return v.isNil() ? '' : v.js
-}
 const read = (path) => {
   const s = $.NSString.stringWithContentsOfFileEncodingError(path, $.NSUTF8StringEncoding, null)
   return s.isNil() ? null : s.js
 }
 const write = (path, text) => $(text).writeToFileAtomicallyEncodingError(path, true, $.NSUTF8StringEncoding, null)
 const sh = (s) => `'${s.replace(/'/g, `'\\''`)}'`
+
+;(0, eval)(read(`${$.NSFileManager.defaultManager.currentDirectoryPath.js}/src/cache.js`)) // defines cacheDir(), previewBase()
 
 const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' }
 const decode = (s) =>
@@ -52,30 +51,59 @@ function toMarkdown(html) {
   return s.replace(/\u0000(\d+)\u0000/g, (m, i) => code[i])
 }
 
+// The sections of a page's `index.json` document that the card shows.
+const cardSections = (doc) => doc.body.map((s) => s.value || {}).filter((v) => SECTIONS.includes(v.id) && v.content)
+
 /** The markdown card for a page, built from its `index.json` document. */
 function card(doc) {
   const parts = [`# ${doc.title.replace(/</g, '\\<')}`]
-  for (const section of doc.body) {
-    const v = section.value || {}
-    if (SECTIONS.includes(v.id) && v.content) parts.push(`## ${v.title}\n\n${toMarkdown(v.content)}`)
-  }
+  for (const v of cardSections(doc)) parts.push(`## ${v.title}\n\n${toMarkdown(v.content)}`)
   if (parts.length === 1) parts.push('This page has no Syntax section.')
   return parts.join('\n\n')
 }
 
+const escapeHtml = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+
+/** A standalone HTML page with the card's sections, for Quick Look. */
+function quickLookPage(doc, url) {
+  const sections = cardSections(doc).map((v) => `<h2>${escapeHtml(v.title)}</h2>\n${v.content}`)
+  const body = sections.length ? sections.join('\n') : '<p>This page has no Syntax section.</p>'
+  return `<!doctype html>
+<html><head><meta charset="utf-8">
+<base href="https://developer.mozilla.org/">
+<title>${escapeHtml(doc.title)}</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font: 15px/1.5 -apple-system, sans-serif; max-width: 46em; margin: 2em auto; padding: 0 1.5em; }
+  pre { background: rgba(127,127,127,.12); padding: .8em 1em; border-radius: 6px; overflow-x: auto; }
+  code { font: 13px ui-monospace, Menlo, monospace; }
+  dt { font-weight: 600; margin-top: .8em; }
+  .example-header, .language-name { display: none; }
+  .badge { font-size: 11px; opacity: .7; margin-left: .4em; }
+</style></head><body>
+<h1>${escapeHtml(doc.title)}</h1>
+${body}
+<p><a href="${escapeHtml(url)}">Open on MDN</a></p>
+</body></html>
+`
+}
+
 // ponytail: cached cards never expire; add an age check if MDN edits make stale cards a problem.
 function run(argv) {
-  const url = argv[0]
-  const dir = `${env('alfred_workflow_cache') || `${env('TMPDIR')}alfred-mdn`}/previews`
-  $.NSFileManager.defaultManager.createDirectoryAtPathWithIntermediateDirectoriesAttributesError(dir, true, $(), null)
-  const cachePath = `${dir}/${url.split('/docs/')[1].replace(/[^\w.-]+/g, '_')}.md`
+  const url = argv[0] || ''
+  const base = previewBase(cacheDir(), url)
+  if (!base) return '# Preview unavailable\n\nThis result is not an MDN docs page.'
+  $.NSFileManager.defaultManager.createDirectoryAtPathWithIntermediateDirectoriesAttributesError(
+    base.slice(0, base.lastIndexOf('/')), true, $(), null)
 
-  const cached = read(cachePath)
+  const cached = read(`${base}.md`)
   if (cached !== null) return cached
   try {
     const json = app.doShellScript(`/usr/bin/curl -sfL --max-time 8 ${sh(`${url}/index.json`)}`)
-    const text = card(JSON.parse(json).doc)
-    write(cachePath, text)
+    const doc = JSON.parse(json).doc
+    const text = card(doc)
+    write(`${base}.html`, quickLookPage(doc, url))
+    write(`${base}.md`, text)
     return text
   } catch (e) {
     return '# Preview unavailable offline\n\nPress Enter to open the page on MDN.'

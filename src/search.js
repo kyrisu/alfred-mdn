@@ -14,10 +14,6 @@ const LOCK_AGE = 120 // seconds before a refresh lock counts as abandoned
 const MAX_ITEMS = 40
 
 const fm = $.NSFileManager.defaultManager
-const env = (name) => {
-  const v = $.NSProcessInfo.processInfo.environment.objectForKey(name)
-  return v.isNil() ? '' : v.js
-}
 const read = (path) => {
   const s = $.NSString.stringWithContentsOfFileEncodingError(path, $.NSUTF8StringEncoding, null)
   return s.isNil() ? null : s.js
@@ -30,46 +26,72 @@ const age = (path) => {
   return Date.now() / 1000 - attrs.objectForKey('NSFileModificationDate').timeIntervalSince1970
 }
 const remove = (path) => fm.removeItemAtPathError(path, null)
+const touch = (path) => $(String()).writeToFileAtomicallyEncodingError(path, true, $.NSUTF8StringEncoding, null)
 const sh = (s) => `'${s.replace(/'/g, `'\\''`)}'` // single-quote for /bin/sh
 
 const workflowDir = fm.currentDirectoryPath.js
 ;(0, eval)(read(`${workflowDir}/src/ranker.js`)) // defines rank()
+;(0, eval)(read(`${workflowDir}/src/cache.js`)) // defines cacheDir(), previewBase()
 
-/** The workflow's cache folder, created when missing. */
-function cacheDir() {
-  const dir = env('alfred_workflow_cache') || `${env('TMPDIR')}alfred-mdn`
-  fm.createDirectoryAtPathWithIntermediateDirectoriesAttributesError(dir, true, $(), null)
-  return dir
-}
-
-// Starts a detached download of the index. It writes to a temp file and
-// renames it over the cache, so a reader never sees a partial index. On
-// failure it leaves the old cache alone and drops a `failed` marker, which
-// only a first run (no cache yet) reports.
+// Starts a detached download of the index into `search-index.new`. The next
+// search validates that candidate before it replaces the cache (see
+// loadIndex), so a bad response never costs a working index. On failure the
+// job drops a `failed` marker, which only a first run (no cache yet) reports.
 function startRefresh(dir) {
   const lock = `${dir}/refresh.lock`
   // A recent failure also waits, so an offline stale cache does not start a
   // download on every keystroke. The first-run error row deletes the marker.
-  if (age(lock) < LOCK_AGE || age(`${dir}/failed`) < LOCK_AGE) return
-  $(String()).writeToFileAtomicallyEncodingError(lock, true, $.NSUTF8StringEncoding, null) // taken before the job starts, so reruns see it
-  const [index, tmp, failed] = ['search-index.json', 'search-index.tmp', 'failed'].map((f) => sh(`${dir}/${f}`))
+  if (age(`${dir}/failed`) < LOCK_AGE) return
+  if (age(lock) >= LOCK_AGE) remove(lock) // abandoned by a killed job
+  // mkdir fails when the lock exists, so only one run starts a download.
+  if (!fm.createDirectoryAtPathWithIntermediateDirectoriesAttributesError(lock, false, $(), null)) return
+  const [candidate, failed] = ['search-index.new', 'failed'].map((f) => sh(`${dir}/${f}`))
+  const tmp = sh(`${dir}/search-index.tmp.`) + '$$'
   const job =
     `if /usr/bin/curl -sfL --max-time 60 -o ${tmp} ${sh(INDEX_URL)}; ` +
-    `then mv -f ${tmp} ${index}; rm -f ${failed}; ` +
-    `else rm -f ${tmp}; touch ${failed}; fi; rm -f ${sh(lock)}`
+    `then mv -f ${tmp} ${candidate}; rm -f ${failed}; ` +
+    `else rm -f ${tmp}; touch ${failed}; fi; rmdir ${sh(lock)}`
   app.doShellScript(`/usr/bin/nohup /bin/sh -c ${sh(job)} >/dev/null 2>&1 &`)
 }
 
-/** Parsed index entries, or null when the cache is missing or unreadable. */
-function loadIndex(path) {
-  const text = read(path)
-  if (text === null) return null
+// Parsed entries when `text` is an MDN search index, else null.
+function parseIndex(text) {
   try {
-    return JSON.parse(text)
+    const entries = JSON.parse(text)
+    const valid =
+      Array.isArray(entries) &&
+      entries.length > 0 &&
+      entries.every((e) => e && typeof e.title === 'string' && typeof e.url === 'string' && e.url.includes('/docs/'))
+    return valid ? entries : null
   } catch (e) {
-    remove(path) // corrupt cache: drop it so the next run downloads again
     return null
   }
+}
+
+/**
+ * The index entries, or null when there is no usable cache. A downloaded
+ * candidate replaces the cache only when it parses as an index; a bad one
+ * is dropped and counts as a failed download. A corrupt cache is deleted so
+ * the next run downloads again.
+ */
+function loadIndex(dir) {
+  const indexPath = `${dir}/search-index.json`
+  const candidatePath = `${dir}/search-index.new`
+  const candidate = read(candidatePath)
+  if (candidate !== null) {
+    const entries = parseIndex(candidate)
+    remove(candidatePath)
+    if (entries) {
+      $(candidate).writeToFileAtomicallyEncodingError(indexPath, true, $.NSUTF8StringEncoding, null)
+      return entries
+    }
+    touch(`${dir}/failed`)
+  }
+  const text = read(indexPath)
+  if (text === null) return null
+  const entries = parseIndex(text)
+  if (!entries) remove(indexPath)
+  return entries
 }
 
 // "/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array/flat" gives
@@ -81,14 +103,17 @@ function sectionPath(url) {
   return parts.map((p) => p.replace(/_/g, ' ')).join(' › ')
 }
 
-function resultItem(title, url, subtitle) {
+function resultItem(title, url, subtitle, dir) {
   const abs = MDN + url
+  // A page previewed with ctrl+return has a local Quick Look page: offline,
+  // and free of any consent banner the live site might show.
+  const local = `${previewBase(dir, abs)}.html`
   const markdown = `[${title.replace(/([\[\]])/g, '\\$1')}](${abs})`
   return {
     title,
     subtitle,
     arg: abs,
-    quicklookurl: `${abs}#syntax`,
+    quicklookurl: exists(local) ? local : `${abs}#syntax`,
     text: { copy: abs, largetype: title },
     mods: {
       alt: { arg: abs, subtitle: 'Copy URL' },
@@ -100,11 +125,11 @@ function resultItem(title, url, subtitle) {
 
 // Full-text search through MDN's API, for queries no title matches.
 // Any failure (offline, timeout, bad JSON) gives no results.
-function fullText(query) {
+function fullText(query, dir) {
   try {
     const url = `${MDN}/api/v1/search?q=${encodeURIComponent(query)}`
     const out = app.doShellScript(`/usr/bin/curl -sf --max-time 3 ${sh(url)}`)
-    return JSON.parse(out).documents.map((d) => resultItem(d.title, d.mdn_url, d.summary))
+    return JSON.parse(out).documents.map((d) => resultItem(d.title, d.mdn_url, d.summary, dir))
   } catch (e) {
     return []
   }
@@ -125,10 +150,8 @@ function run(argv) {
   const raw = argv[0] || ''
   const query = raw.trim()
   const dir = cacheDir()
-  const indexPath = `${dir}/search-index.json`
-
-  const entries = loadIndex(indexPath)
-  if (entries && age(indexPath) > MAX_AGE) startRefresh(dir)
+  const entries = loadIndex(dir)
+  if (entries && age(`${dir}/search-index.json`) > MAX_AGE) startRefresh(dir)
   if (!entries) {
     const failed = `${dir}/failed`
     if (exists(failed) && !exists(`${dir}/refresh.lock`)) {
@@ -156,7 +179,7 @@ function run(argv) {
     })
   }
 
-  let items = rank(query, entries).slice(0, MAX_ITEMS).map((e) => resultItem(e.title, e.url, sectionPath(e.url)))
-  if (items.length === 0) items = fullText(query)
+  let items = rank(query, entries).slice(0, MAX_ITEMS).map((e) => resultItem(e.title, e.url, sectionPath(e.url), dir))
+  if (items.length === 0) items = fullText(query, dir)
   return output({ items: [...items, searchRow(query)] })
 }

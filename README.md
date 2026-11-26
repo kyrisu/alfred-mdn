@@ -27,7 +27,7 @@ mdn qryslctr
 | ⌥↩ | Copy the page URL |
 | ⌘↩ | Copy a markdown link, for example `[Array.prototype.flat()](https://developer.mozilla.org/...)` |
 | ⌃↩ | Show the page's Syntax, Parameters and Return value in Alfred. Press ↩ there to open the page |
-| ⌘Y | Quick Look the page |
+| ⌘Y | Quick Look the page. After a ⌃↩ card, Quick Look shows a local copy of the card instead, which works offline |
 
 Each subtitle shows where the page sits on MDN, for example `JavaScript › Reference › Global Objects › Array`. When no title matches, the workflow asks MDN's full-text search instead and shows each page's summary. The last row always searches MDN in your browser.
 
@@ -35,7 +35,7 @@ Each subtitle shows where the page sits on MDN, for example `JavaScript › Refe
 
 The workflow matches your query against a cached copy of MDN's own quick-search index (`search-index.json`, about 15,000 pages). Exact names rank first, then word prefixes, then substrings, then letters in order (so typos and abbreviations still match). Shorter titles win ties, and JavaScript, CSS and HTML reference pages get a small boost over Web API pages.
 
-The index downloads on the first run and refreshes in the background once it is more than 24 hours old, so a search never waits on the network. If a refresh fails, the old index keeps working. Syntax cards are cached per page, so a card you opened before shows offline.
+The index downloads on the first run and refreshes in the background once it is more than 24 hours old, so a search never waits on the network. A download replaces the index only when it parses as a valid index, so a failed or broken refresh keeps the old index working. Syntax cards are cached per page, so a card you opened before shows offline.
 
 Everything lives in Alfred's cache folder for the workflow. Delete that folder to force a fresh download.
 
@@ -53,7 +53,8 @@ make package   # build MDN-Docs.alfredworkflow
 
 - `src/ranker.js`: the pure ranking function. `test/test_ranker.js` checks known queries against `test/search-index.json`.
 - `src/search.js`: the Script Filter. Cache, background refresh, full-text fallback and Alfred JSON.
-- `src/preview.js`: builds the syntax card for the Text View.
+- `src/preview.js`: builds the syntax card for the Text View and the local Quick Look page.
+- `src/cache.js`: the cache folder and the preview file paths, shared by both scripts.
 
 Refresh the snapshot when MDN reorganises its pages, then re-run `make test`:
 
